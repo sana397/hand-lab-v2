@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Hand Lab v2 — six builds, two hands</title>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#0b0d1a; --ink:#e8e6f2; --amber:#ffb454;
+    --cyan:#7fd6e8; --dim:#6b6a85; --panel:rgba(16,18,36,.72);
+  }
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--ink);
+    font-family:'Space Grotesk',sans-serif}
+  #scene{position:fixed;inset:0;display:block}
+
+  #hud{position:fixed;top:18px;left:18px;z-index:5;max-width:350px;
+    background:var(--panel);backdrop-filter:blur(8px);
+    border:1px solid rgba(127,214,232,.18);border-radius:12px;padding:14px 16px}
+  #hud h1{font-size:15px;font-weight:600;letter-spacing:.04em}
+  #hud h1 span{color:var(--amber)}
+  #buildName{font-family:'JetBrains Mono',monospace;font-size:13px;color:var(--cyan);margin-top:6px}
+  #gesture{font-family:'JetBrains Mono',monospace;font-size:12px;color:var(--dim);margin-top:4px;min-height:16px}
+  #help{margin-top:10px;font-size:12px;line-height:1.55;color:var(--dim)}
+  #help b{color:var(--ink);font-weight:600}
+
+  #ring{position:fixed;top:18px;right:18px;z-index:5;width:56px;height:56px;
+    display:flex;align-items:center;justify-content:center;border-radius:50%;
+    border:2px solid rgba(127,214,232,.25);background:var(--panel);
+    font-family:'JetBrains Mono',monospace;font-size:22px;font-weight:600;
+    color:var(--amber);transition:border-color .2s}
+  #ring.active{border-color:var(--amber)}
+
+  #preview{position:fixed;right:18px;bottom:18px;z-index:5;width:240px;height:180px;
+    border-radius:12px;border:1px solid rgba(127,214,232,.25);
+    transform:scaleX(-1);background:#000}
+  #video{display:none}
+
+  #status{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:6;
+    background:var(--panel);border:1px solid rgba(255,180,84,.35);border-radius:10px;
+    padding:10px 18px;font-family:'JetBrains Mono',monospace;font-size:13px;
+    color:var(--amber);display:none;max-width:90vw;text-align:center}
+</style>
+</head>
+<body>
+
+<canvas id="scene"></canvas>
+
+<div id="hud">
+  <h1>HAND LAB <span>// v2 — six builds</span></h1>
+  <div id="buildName">loading…</div>
+  <div id="gesture"></div>
+  <div id="help">
+    <b>Move hand</b> — rotate &nbsp;·&nbsp; <b>Pinch</b> — zoom<br>
+    Hold up <b>1–6 fingers (total)</b> to switch builds.<br>
+    Thumbs count! Use <b>both hands</b> for 6.
+  </div>
+</div>
+
+<div id="ring">–</div>
+<video id="video" playsinline></video>
+<canvas id="preview" width="240" height="180"></canvas>
+<div id="status"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+<script>
+"use strict";
+const statusEl=document.getElementById('status');
+const showStatus=m=>{statusEl.textContent=m;statusEl.style.display='block';};
+const hideStatus=()=>{statusEl.style.display='none';};
+
+/* ---------- THREE.JS SCENE ---------- */
+const renderer=new THREE.WebGLRenderer({canvas:document.getElementById('scene'),antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+const scn=new THREE.Scene(); scn.background=new THREE.Color(0x0b0d1a);
+const cam3=new THREE.PerspectiveCamera(50,innerWidth/innerHeight,.1,200);
+cam3.position.set(0,0,7);
+function resize(){renderer.setSize(innerWidth,innerHeight);
+  cam3.aspect=innerWidth/innerHeight;cam3.updateProjectionMatrix();}
+addEventListener('resize',resize);resize();
+
+scn.add(new THREE.AmbientLight(0x8888aa,.7));
+const key=new THREE.DirectionalLight(0xffffff,1.4);key.position.set(4,6,8);scn.add(key);
+const rim=new THREE.DirectionalLight(0x7fd6e8,.9);rim.position.set(-6,-3,-4);scn.add(rim);
+const warm=new THREE.PointLight(0xffb454,.8,40);warm.position.set(0,-4,5);scn.add(warm);
+
+(function stars(){
+  const g=new THREE.BufferGeometry(),n=900,p=new Float32Array(n*3);
+  for(let i=0;i<n*3;i++)p[i]=(Math.random()-.5)*120;
+  g.setAttribute('position',new THREE.BufferAttribute(p,3));
+  scn.add(new THREE.Points(g,new THREE.PointsMaterial({color:0x55587a,size:.18})));
+})();
+
+/* ---------- SIX BUILDS ---------- */
+function buildTorus(){
+  const g=new THREE.Group();
+  g.add(new THREE.Mesh(new THREE.TorusKnotGeometry(1.5,.42,220,32),
+    new THREE.MeshStandardMaterial({color:0xb8c4ff,metalness:.95,roughness:.18})));
+  return {obj:g};
+}
+function buildPlanet(){
+  const g=new THREE.Group();
+  g.add(new THREE.Mesh(new THREE.SphereGeometry(1.5,48,48),
+    new THREE.MeshStandardMaterial({color:0xc98f4e,roughness:.85,metalness:.1})));
+  const ring=new THREE.Mesh(new THREE.RingGeometry(2.1,3.2,72),
+    new THREE.MeshStandardMaterial({color:0xd8c9a8,side:THREE.DoubleSide,
+      transparent:true,opacity:.55,roughness:.9}));
+  ring.rotation.x=Math.PI/2.25; g.add(ring);
+  const moon=new THREE.Mesh(new THREE.SphereGeometry(.22,24,24),
+    new THREE.MeshStandardMaterial({color:0x9a9ab8,roughness:1}));
+  moon.position.set(3.9,.6,0); g.add(moon);
+  g.rotation.z=.18;
+  return {obj:g};
+}
+function buildDNA(){
+  const g=new THREE.Group();
+  const mA=new THREE.MeshStandardMaterial({color:0x7fd6e8,roughness:.35,metalness:.3});
+  const mB=new THREE.MeshStandardMaterial({color:0xffb454,roughness:.35,metalness:.3});
+  const mR=new THREE.MeshStandardMaterial({color:0xe8e6f2,roughness:.6});
+  const turns=2.2,steps=26,H=4.2,R=1.1;
+  for(let i=0;i<steps;i++){
+    const t=i/(steps-1),a=t*turns*Math.PI*2,y=(t-.5)*H;
+    const ax=Math.cos(a)*R,az=Math.sin(a)*R;
+    const sA=new THREE.Mesh(new THREE.SphereGeometry(.16,16,16),mA);
+    sA.position.set(ax,y,az);g.add(sA);
+    const sB=new THREE.Mesh(new THREE.SphereGeometry(.16,16,16),mB);
+    sB.position.set(-ax,y,-az);g.add(sB);
+    if(i%2===0){
+      const rung=new THREE.Mesh(new THREE.CylinderGeometry(.045,.045,R*2,10),mR);
+      rung.position.set(0,y,0);rung.rotation.z=Math.PI/2;rung.rotation.y=-a;
+      g.add(rung);
+    }
+  }
+  return {obj:g};
+}
+function buildAtom(){
+  const g=new THREE.Group();
+  /* nucleus: cluster of protons + neutrons */
+  const mP=new THREE.MeshStandardMaterial({color:0xff6b5e,roughness:.4});
+  const mN=new THREE.MeshStandardMaterial({color:0xb9bfd6,roughness:.4});
+  for(let i=0;i<8;i++){
+    const s=new THREE.Mesh(new THREE.SphereGeometry(.26,18,18),i%2?mP:mN);
+    s.position.set((Math.random()-.5)*.5,(Math.random()-.5)*.5,(Math.random()-.5)*.5);
+    g.add(s);
+  }
+  /* 3 orbit rings + electrons */
+  const electrons=[];
+  const mOrbit=new THREE.MeshBasicMaterial({color:0x7fd6e8,transparent:true,opacity:.35});
+  const mE=new THREE.MeshStandardMaterial({color:0x7fd6e8,emissive:0x7fd6e8,
+    emissiveIntensity:.6,roughness:.3});
+  const tilts=[[0,0],[Math.PI/3,Math.PI/4],[-Math.PI/3,-Math.PI/4]];
+  tilts.forEach((tl,i)=>{
+    const orbitGrp=new THREE.Group();
+    orbitGrp.rotation.x=tl[0]; orbitGrp.rotation.z=tl[1];
+    const ring=new THREE.Mesh(new THREE.TorusGeometry(2.1,.015,8,90),mOrbit);
+    orbitGrp.add(ring);
+    const e=new THREE.Mesh(new THREE.SphereGeometry(.13,16,16),mE);
+    orbitGrp.add(e);
+    g.add(orbitGrp);
+    electrons.push({mesh:e,phase:i*2.1,speed:1.6+i*.5});
+  });
+  return {obj:g,update:t=>{
+    electrons.forEach(e=>{
+      e.mesh.position.set(Math.cos(t*e.speed+e.phase)*2.1,
+                          Math.sin(t*e.speed+e.phase)*2.1,0);
+    });
+  }};
+}
+function buildGalaxy(){
+  const g=new THREE.Group();
+  const n=4000,pos=new Float32Array(n*3),col=new Float32Array(n*3);
+  const inner=new THREE.Color(0xffd9a0),outer=new THREE.Color(0x7f9be8);
+  for(let i=0;i<n;i++){
+    const arm=i%3,r=Math.pow(Math.random(),1.6)*3.2;
+    const a=r*1.7+arm*(Math.PI*2/3)+(Math.random()-.5)*.45;
+    pos[i*3]=Math.cos(a)*r+(Math.random()-.5)*.12;
+    pos[i*3+1]=(Math.random()-.5)*.22*(1-r/3.5);
+    pos[i*3+2]=Math.sin(a)*r+(Math.random()-.5)*.12;
+    const c=inner.clone().lerp(outer,r/3.2);
+    col[i*3]=c.r;col[i*3+1]=c.g;col[i*3+2]=c.b;
+  }
+  const geo=new THREE.BufferGeometry();
+  geo.setAttribute('position',new THREE.BufferAttribute(pos,3));
+  geo.setAttribute('color',new THREE.BufferAttribute(col,3));
+  const pts=new THREE.Points(geo,new THREE.PointsMaterial({size:.045,
+    vertexColors:true,transparent:true,opacity:.95,depthWrite:false}));
+  g.add(pts);
+  const core=new THREE.Mesh(new THREE.SphereGeometry(.28,20,20),
+    new THREE.MeshBasicMaterial({color:0xfff0cd}));
+  g.add(core);
+  g.rotation.x=.5;
+  return {obj:g,update:()=>{pts.rotation.y+=.0035;}};
+}
+function buildHeart(){
+  const g=new THREE.Group();
+  const sh=new THREE.Shape();
+  const x=0,y=0;
+  sh.moveTo(x+.5,y+.5);
+  sh.bezierCurveTo(x+.5,y+.5,x+.4,y,x,y);
+  sh.bezierCurveTo(x-.6,y,x-.6,y+.7,x-.6,y+.7);
+  sh.bezierCurveTo(x-.6,y+1.1,x-.3,y+1.54,x+.5,y+1.9);
+  sh.bezierCurveTo(x+1.2,y+1.54,x+1.6,y+1.1,x+1.6,y+.7);
+  sh.bezierCurveTo(x+1.6,y+.7,x+1.6,y,x+1,y);
+  sh.bezierCurveTo(x+.7,y,x+.5,y+.5,x+.5,y+.5);
+  const geo=new THREE.ExtrudeGeometry(sh,{depth:.55,bevelEnabled:true,
+    bevelThickness:.18,bevelSize:.18,bevelSegments:5,curveSegments:24});
+  geo.center();
+  const heart=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({
+    color:0xd0342c,roughness:.35,metalness:.15}));
+  heart.rotation.z=Math.PI; heart.scale.setScalar(1.5);
+  g.add(heart);
+  return {obj:g,update:t=>{
+    /* lub-dub pulse, ~72 bpm */
+    const beat=t*1.2*Math.PI*2;
+    const pulse=1+.06*Math.max(0,Math.sin(beat))+.03*Math.max(0,Math.sin(beat-.6));
+    heart.scale.setScalar(1.5*pulse);
+  }};
+}
+
+const builds=[
+  {name:'BUILD 01 — Chrome Knot',   ...buildTorus()},
+  {name:'BUILD 02 — Ringed Planet', ...buildPlanet()},
+  {name:'BUILD 03 — Double Helix',  ...buildDNA()},
+  {name:'BUILD 04 — Atom',          ...buildAtom()},
+  {name:'BUILD 05 — Spiral Galaxy', ...buildGalaxy()},
+  {name:'BUILD 06 — Beating Heart', ...buildHeart()},
+];
+builds.forEach(b=>{b.obj.visible=false;scn.add(b.obj);});
+let current=0;
+function showBuild(i){
+  builds[current].obj.visible=false;
+  current=i;builds[current].obj.visible=true;
+  document.getElementById('buildName').textContent=builds[current].name;
+}
+showBuild(0);
+
+/* ---------- HAND STATE → SCENE ---------- */
+let targetRX=0,targetRY=0,targetScale=1,handSeen=false;
+let sRX=0,sRY=0,sScale=1;
+const lerp=(a,b,t)=>a+(b-a)*t;
+const clock=new THREE.Clock();
+
+function animate(){
+  requestAnimationFrame(animate);
+  const t=clock.getElapsedTime();
+  builds.forEach(b=>{if(b.update&&b.obj.visible)b.update(t);});
+  const obj=builds[current].obj;
+  if(handSeen){
+    sRX=lerp(sRX,targetRX,.12);sRY=lerp(sRY,targetRY,.12);
+    sScale=lerp(sScale,targetScale,.15);
+    obj.rotation.x=sRX;obj.rotation.y=sRY;
+  }else{
+    obj.rotation.y+=.004;sRY=obj.rotation.y;sRX=obj.rotation.x;
+    sScale=lerp(sScale,1,.05);
+  }
+  obj.scale.setScalar(sScale);
+  renderer.render(scn,cam3);
+}
+animate();
+
+/* ---------- MEDIAPIPE — TWO HANDS, THUMBS COUNT ---------- */
+const video=document.getElementById('video');
+const prev=document.getElementById('preview');
+const pctx=prev.getContext('2d');
+const ringEl=document.getElementById('ring');
+const gestureEl=document.getElementById('gesture');
+const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+
+function countFingers(lm){
+  let c=0;
+  if(lm[8].y <lm[6].y) c++;   /* index  */
+  if(lm[12].y<lm[10].y)c++;   /* middle */
+  if(lm[16].y<lm[14].y)c++;   /* ring   */
+  if(lm[20].y<lm[18].y)c++;   /* pinky  */
+  /* thumb: tip farther from pinky base than the joint below it = extended.
+     Works for either hand, no handedness needed. */
+  if(dist(lm[4],lm[17])>dist(lm[3],lm[17])+.02)c++;
+  return c;
+}
+
+let stableCount=-1,stableFrames=0,cooldown=0;
+const NEED=22;
+
+function onResults(res){
+  pctx.save();
+  pctx.drawImage(res.image,0,0,prev.width,prev.height);
+  const handsLm=res.multiHandLandmarks||[];
+  if(handsLm.length){
+    handsLm.forEach(lm=>{
+      drawConnectors(pctx,lm,HAND_CONNECTIONS,{color:'#7fd6e8',lineWidth:2});
+      drawLandmarks(pctx,lm,{color:'#ffb454',lineWidth:1,radius:2.5});
+    });
+    pctx.restore();
+    handSeen=true;
+
+    /* first hand drives rotation + zoom */
+    const lm=handsLm[0];
+    const palm=lm[9];
+    targetRY=((1-palm.x)-.5)*Math.PI*2.2;
+    targetRX=(palm.y-.5)*Math.PI*1.2;
+    const pinch=dist(lm[4],lm[8]);
+    targetScale=THREE.MathUtils.clamp(
+      THREE.MathUtils.mapLinear(pinch,.03,.28,.45,2.3),.45,2.3);
+
+    /* total fingers across both hands */
+    let total=0;
+    handsLm.forEach(h=>{total+=countFingers(h);});
+    total=Math.min(total,10);
+
+    ringEl.textContent=total>0?total:'–';
+    gestureEl.textContent=handsLm.length+' hand'+(handsLm.length>1?'s':'')
+      +' · fingers '+total+' · pinch '+pinch.toFixed(2);
+
+    if(cooldown>0)cooldown--;
+    if(total>=1&&total<=6&&total-1!==current&&cooldown===0){
+      if(total===stableCount){stableFrames++;}
+      else{stableCount=total;stableFrames=0;}
+      ringEl.classList.add('active');
+      if(stableFrames>=NEED){
+        showBuild(total-1);
+        stableFrames=0;cooldown=45;
+      }
+    }else{stableFrames=0;stableCount=-1;ringEl.classList.remove('active');}
+
+  }else{
+    pctx.restore();
+    handSeen=false;
+    ringEl.textContent='–';ringEl.classList.remove('active');
+    gestureEl.textContent='show your hand to the camera';
+  }
+}
+
+const mpHands=new Hands({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`});
+mpHands.setOptions({maxNumHands:2,modelComplexity:1,
+  minDetectionConfidence:.6,minTrackingConfidence:.6});
+mpHands.onResults(onResults);
+
+const cam=new Camera(video,{
+  onFrame:async()=>{await mpHands.send({image:video});},
+  width:640,height:480
+});
+
+showStatus('Starting camera… click Allow when your browser asks.');
+cam.start().then(()=>{
+  hideStatus();
+  gestureEl.textContent='show your hand to the camera';
+}).catch(err=>{
+  showStatus('Camera blocked or unavailable. Allow camera access and reload. ('+err.name+')');
+});
+</script>
+</body>
+</html>
